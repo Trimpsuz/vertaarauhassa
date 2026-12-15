@@ -10,9 +10,11 @@ const VR_WAF_SCRIPT_URL = 'https://2fb5d65e59af.edge.sdk.awswaf.com/2fb5d65e59af
 
 let stationRequest: Promise<Station[]> | undefined;
 let wafLoad: Promise<AwsWafIntegration | null> | undefined;
+let wafRefresh: Promise<Record<string, string>> | undefined;
 
 interface AwsWafIntegration {
   getToken: () => Promise<string | null>;
+  forceRefreshToken?: () => Promise<string | null>;
 }
 
 const getAwsWafIntegration = () => (typeof window === 'undefined' ? undefined : (window as Window & { AwsWafIntegration?: AwsWafIntegration }).AwsWafIntegration);
@@ -84,12 +86,50 @@ const loadAwsWaf = () => {
   return wafLoad;
 };
 
+const tokenHeaders = (token: string | null): Record<string, string> => (token ? { 'x-aws-waf-token': token } : {});
+
 const getWafHeaders = async (): Promise<Record<string, string>> => {
   const integration = await loadAwsWaf();
   if (!integration) return {};
 
   const token = await integration.getToken().catch(() => null);
-  return token ? { 'x-aws-waf-token': token } : {};
+  return tokenHeaders(token);
+};
+
+const refreshWafHeaders = (staleToken?: string) => {
+  wafRefresh ??= (async () => {
+    const integration = await loadAwsWaf();
+    if (!integration) return {};
+
+    let token = await integration.getToken().catch(() => null);
+    if (token && token !== staleToken) return tokenHeaders(token);
+    if (!integration.forceRefreshToken) return tokenHeaders(token);
+
+    await integration.forceRefreshToken().catch(() => null);
+    for (let attempt = 0; attempt < 50; attempt++) {
+      token = await integration.getToken().catch(() => null);
+      if (token && token !== staleToken) return tokenHeaders(token);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return tokenHeaders(token);
+  })().finally(() => {
+    wafRefresh = undefined;
+  });
+
+  return wafRefresh;
+};
+
+const isWafBlocked = (error: unknown) => axios.isAxiosError(error) && error.response?.status === 403;
+
+const requestWithWafRetry = async <T>(request: (headers: Record<string, string>) => Promise<T>, headers?: Record<string, string>) => {
+  const initialHeaders = headers ?? (await getWafHeaders());
+  try {
+    return await request(initialHeaders);
+  } catch (error) {
+    if (!isWafBlocked(error)) throw error;
+    const refreshedHeaders = await refreshWafHeaders(initialHeaders['x-aws-waf-token']);
+    return request(refreshedHeaders);
+  }
 };
 
 type PassengerType = 'ADULT' | 'CHILD' | 'PENSIONER' | 'STUDENT' | 'CONSCRIPT' | 'FDFCONTRACT';
@@ -245,14 +285,18 @@ export const searchJourney = async (
       scope: 'ANY',
     };
 
-    return axios.get<TrpcResponse<JourneySearchResult>>(`${TRPC_ENDPOINT}/journey.searchJourney`, {
-      params: {
-        batch: 1,
-        input: JSON.stringify({ 0: input }),
-      },
-      headers: wafHeaders,
-      timeout: REQUEST_TIMEOUT_MS,
-    });
+    return requestWithWafRetry(
+      (headers) =>
+        axios.get<TrpcResponse<JourneySearchResult>>(`${TRPC_ENDPOINT}/journey.searchJourney`, {
+          params: {
+            batch: 1,
+            input: JSON.stringify({ 0: input }),
+          },
+          headers,
+          timeout: REQUEST_TIMEOUT_MS,
+        }),
+      wafHeaders,
+    );
   });
 
   const responses = await Promise.allSettled(requests);
@@ -283,15 +327,16 @@ export const searchJourney = async (
 
 export const createSalesSession = async (journeyOptionId: string) => {
   try {
-    const wafHeaders = await getWafHeaders();
-    const response = await axios.post<TrpcResponse<CreateSalesSessionResult>>(
-      `${TRPC_ENDPOINT}/sales.createNewSalesSession`,
-      { 0: { journeyOptionId } },
-      {
-        params: { batch: 1 },
-        headers: wafHeaders,
-        timeout: REQUEST_TIMEOUT_MS,
-      },
+    const response = await requestWithWafRetry((headers) =>
+      axios.post<TrpcResponse<CreateSalesSessionResult>>(
+        `${TRPC_ENDPOINT}/sales.createNewSalesSession`,
+        { 0: { journeyOptionId } },
+        {
+          params: { batch: 1 },
+          headers,
+          timeout: REQUEST_TIMEOUT_MS,
+        },
+      ),
     );
     const result = getTrpcData(response.data);
 
