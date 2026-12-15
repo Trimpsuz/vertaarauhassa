@@ -5,6 +5,8 @@ import { getDatesInRange, parse, type JourneyOption } from './utils';
 
 const TRPC_ENDPOINT = '/api/trpc';
 const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_BATCH_SIZE = 5;
+const MAX_BATCH_URL_LENGTH = 6_000;
 const VR_WAF_DOMAIN = 'www.vr.fi';
 const VR_WAF_SCRIPT_URL = 'https://2fb5d65e59af.edge.sdk.awswaf.com/2fb5d65e59af/da379df32448/challenge.js';
 
@@ -215,8 +217,10 @@ const getRequestErrorMessage = (error: unknown) => {
   return getErrorMessage(error) || 'VR API request failed';
 };
 
+const getTrpcItems = <T>(response: TrpcResponse<T>) => (Array.isArray(response) ? response : [response]);
+
 const getTrpcData = <T>(response: TrpcResponse<T>) => {
-  const item = Array.isArray(response) ? response[0] : response;
+  const item = getTrpcItems(response)[0];
   if (item?.error) throw new Error(getErrorMessage(item.error) || 'VR API request failed');
   if (!item?.result) throw new Error('VR API returned an invalid response');
   return item.result.data;
@@ -276,8 +280,11 @@ export const searchJourney = async (
 
   if (withBicycle && passengers[0]) passengers[0].bicycle = { amount: 1 };
 
-  const wafHeaders = await getWafHeaders();
-  const requests = dates.map((date) => {
+  const chunks: Array<Array<Record<string, unknown>>> = [];
+  let chunk: Array<Record<string, unknown>> = [];
+  let chunkLength = 0;
+
+  for (const date of dates) {
     const input = {
       locale: 'fi',
       arrivalStation: destination,
@@ -288,20 +295,34 @@ export const searchJourney = async (
       filters: [],
       scope: 'ANY',
     };
+    const inputLength = encodeURIComponent(JSON.stringify(input)).length + 8;
 
-    return requestWithWafRetry(
+    if (chunk.length > 0 && (chunk.length >= MAX_BATCH_SIZE || chunkLength + inputLength > MAX_BATCH_URL_LENGTH)) {
+      chunks.push(chunk);
+      chunk = [];
+      chunkLength = 0;
+    }
+
+    chunk.push(input);
+    chunkLength += inputLength;
+  }
+  if (chunk.length > 0) chunks.push(chunk);
+
+  const wafHeaders = await getWafHeaders();
+  const requests = chunks.map((batch) =>
+    requestWithWafRetry(
       (headers) =>
-        axios.get<TrpcResponse<JourneySearchResult>>(`${TRPC_ENDPOINT}/journey.searchJourney`, {
+        axios.get<TrpcResponse<JourneySearchResult>>(`${TRPC_ENDPOINT}/${batch.map(() => 'journey.searchJourney').join(',')}`, {
           params: {
             batch: 1,
-            input: JSON.stringify({ 0: input }),
+            input: JSON.stringify(Object.fromEntries(batch.map((input, index) => [index, input]))),
           },
           headers,
           timeout: REQUEST_TIMEOUT_MS,
         }),
       wafHeaders,
-    );
-  });
+    ),
+  );
 
   const responses = await Promise.allSettled(requests);
   const results: ReturnType<typeof parse> = [];
@@ -313,15 +334,17 @@ export const searchJourney = async (
       return;
     }
 
-    try {
-      const searchResult = getTrpcData(response.value.data);
-      if (searchResult.status === 'error') {
-        throw new Error(getErrorMessage(searchResult.error) || 'Journey search failed');
+    getTrpcItems(response.value.data).forEach((item) => {
+      try {
+        const searchResult = getTrpcData(item);
+        if (searchResult.status === 'error') {
+          throw new Error(getErrorMessage(searchResult.error) || 'Journey search failed');
+        }
+        results.push(...parse(searchResult.options, stationMap));
+      } catch (error) {
+        firstError ??= error;
       }
-      results.push(...parse(searchResult.options, stationMap));
-    } catch (error) {
-      firstError ??= error;
-    }
+    });
   });
 
   if (firstError) toast.error(getRequestErrorMessage(firstError));

@@ -45,12 +45,13 @@ type RouteContext = {
 
 async function proxyRequest(request: NextRequest, context: RouteContext, method: 'GET' | 'POST') {
   const { trpc } = await context.params;
+  const procedures = trpc.split(',');
 
-  if (!ALLOWED_PROCEDURES.has(trpc)) {
+  if (!procedures.every((procedure) => ALLOWED_PROCEDURES.has(procedure))) {
     return NextResponse.json({ error: { message: 'Unknown VR API procedure' } }, { status: 404 });
   }
 
-  const targetUrl = new URL(`${VR_TRPC_BASE_URL}/${encodeProcedure(trpc)}`);
+  const targetUrl = new URL(`${VR_TRPC_BASE_URL}/${procedures.map(encodeProcedure).join(',')}`);
   request.nextUrl.searchParams.forEach((value, key) => targetUrl.searchParams.append(key, value));
 
   const headers = new Headers({ accept: 'application/json' });
