@@ -147,6 +147,7 @@ interface JourneyPassenger {
   key: string;
   type: PassengerType;
   wheelchair: false;
+  bicycle?: { amount: number };
   vehicles: never[];
 }
 
@@ -261,6 +262,7 @@ export const searchJourney = async (
   conscripts: number,
   fdfContract: number,
   stationMap: ReadonlyMap<string, string>,
+  withBicycle = false,
 ) => {
   const dates = getDatesInRange(startDate, endDate);
   const passengers: JourneyPassenger[] = [];
@@ -271,6 +273,8 @@ export const searchJourney = async (
   addPassengers(passengers, 'STUDENT', students);
   addPassengers(passengers, 'CONSCRIPT', conscripts);
   addPassengers(passengers, 'FDFCONTRACT', fdfContract);
+
+  if (withBicycle && passengers[0]) passengers[0].bicycle = { amount: 1 };
 
   const wafHeaders = await getWafHeaders();
   const requests = dates.map((date) => {

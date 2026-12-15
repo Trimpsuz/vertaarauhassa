@@ -10,6 +10,7 @@ import { useShowAlertModal } from '@/hooks/useShowAlertModal';
 import { useStations } from '@/hooks/useStations';
 import { searchJourney } from '@/lib/api';
 import { MAX_PASSENGERS, type PassengerCounts, type PassengerKey } from '@/lib/constants';
+import { getJourneyKey } from '@/lib/journey';
 import { parseQuery, searchQueryUpdates, updateQuery } from '@/lib/query';
 import type { JourneyResult } from '@/lib/utils';
 
@@ -36,7 +37,8 @@ function Home() {
   const [showAlertModal, setShowAlertModal] = useShowAlertModal();
 
   const { stations, stationsLoading, stationMap, getStationName, stationControlsDisabled } = useStations();
-  const filters = useJourneyFilters(searchResults, initial.filters);
+  const [bikeAvailable, setBikeAvailable] = useState<Set<string> | null>(null);
+  const filters = useJourneyFilters(searchResults, initial.filters, bikeAvailable);
   const { setDurationRange } = filters;
 
   const totalPassengers = Object.values(passengers).reduce((sum, count) => sum + count, 0);
@@ -88,6 +90,38 @@ function Home() {
     autoSearchStarted.current = true;
     void search(false);
   }, [initial.step, stationsLoading, search]);
+
+  const requireBikeSpots = filters.requireBikeSpots;
+  useEffect(() => {
+    if (!requireBikeSpots || searchResults.length === 0) {
+      setBikeAvailable(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    void searchJourney(
+      origin,
+      destination,
+      startDate,
+      endDate,
+      passengers.adults,
+      passengers.children,
+      passengers.seniors,
+      passengers.students,
+      passengers.conscripts,
+      passengers.fdfContract,
+      stationMap,
+      true,
+    ).then((probe) => {
+      if (cancelled) return;
+      setBikeAvailable(probe.length === 0 ? null : new Set(probe.filter((result) => !result.error).map(getJourneyKey)));
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [requireBikeSpots, searchResults, origin, destination, startDate, endDate, passengers, stationMap]);
 
   const handleOriginSelect = (stationKey: string) => {
     if (stationKey === destination) {

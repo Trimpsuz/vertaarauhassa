@@ -1,4 +1,4 @@
-import { inRange, type JourneyLeg, type JourneyResult } from './utils';
+import { inRange, type JourneyResult } from './utils';
 
 export const DURATION_STEP = 5;
 
@@ -21,14 +21,7 @@ export const trainTypeOptions: { key: TrainTypeKey; label: string; labelId: stri
   { key: 'railCar', label: 'Kiskobussi', labelId: 'railcar-label', types: ['HDM'] },
 ];
 
-const BICYCLE_PRODUCT = 'BICYCLE_ALLOTMENT';
-// Commuter trains take bikes without a reservation, so they have no allotment to count.
-const BIKE_FREE_TRAIN_TYPES = ['LOL'];
-
-const legHasBikeSpot = (leg: JourneyLeg) => {
-  const allotment = (leg.productAttributes ?? []).find((product) => product.name === BICYCLE_PRODUCT);
-  return allotment ? allotment.availability > 0 : BIKE_FREE_TRAIN_TYPES.includes(leg.trainType);
-};
+export const getJourneyKey = (result: Pick<JourneyResult, 'legs'>) => result.legs.map((leg) => leg.legKey).join('|');
 
 export const defaultTrainTypeFilters: TrainTypeFilters = {
   pendolino: true,
@@ -75,7 +68,7 @@ export const getDurationBounds = (results: JourneyResult[]): [number, number] =>
   return [Math.min(...durations), Math.max(...durations)];
 };
 
-export const filterJourneys = (results: JourneyResult[], criteria: JourneyFilterCriteria) =>
+export const filterJourneys = (results: JourneyResult[], criteria: JourneyFilterCriteria, bikeAvailable?: Set<string> | null) =>
   results.filter((result) => {
     const legs = result.legs ?? [];
 
@@ -86,7 +79,7 @@ export const filterJourneys = (results: JourneyResult[], criteria: JourneyFilter
 
     const soldOut = criteria.hideSoldOut && result.error === 'SOLD_OUT';
 
-    const matchesBikes = !criteria.requireBikeSpots || (legs.length > 0 && legs.every(legHasBikeSpot));
+    const matchesBikes = !criteria.requireBikeSpots || !bikeAvailable || bikeAvailable.has(getJourneyKey(result));
 
     const matchesTime =
       inRange(result.departureTime.substring(11, 16), criteria.departureTime.start, criteria.departureTime.end) &&

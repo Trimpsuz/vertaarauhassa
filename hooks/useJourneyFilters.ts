@@ -35,7 +35,7 @@ export interface JourneyFilters {
   visibleResultIds: Set<string>;
 }
 
-export function useJourneyFilters(results: JourneyResult[], initial?: JourneyFilterState): JourneyFilters {
+export function useJourneyFilters(results: JourneyResult[], initial?: JourneyFilterState, bikeAvailable?: Set<string> | null): JourneyFilters {
   const [changeCount, setChangeCount] = useState(initial?.changeCount ?? 'any');
   const [trainTypes, setTrainTypes] = useState(initial?.trainTypes ?? defaultTrainTypeFilters);
   const [hideSoldOut, setHideSoldOut] = useState(initial?.hideSoldOut ?? true);
@@ -58,18 +58,22 @@ export function useJourneyFilters(results: JourneyResult[], initial?: JourneyFil
 
   const filteredResults = useMemo(
     () =>
-      filterJourneys(results, {
-        changeCount,
-        trainTypes,
-        hideSoldOut,
-        requireBikeSpots,
-        departureTime,
-        arrivalTime,
-        allowedDepartureDays,
-        allowedArrivalDays,
-        durationRange: deferredDurationRange,
-      }),
-    [results, changeCount, trainTypes, hideSoldOut, requireBikeSpots, departureTime, arrivalTime, allowedDepartureDays, allowedArrivalDays, deferredDurationRange],
+      filterJourneys(
+        results,
+        {
+          changeCount,
+          trainTypes,
+          hideSoldOut,
+          requireBikeSpots,
+          departureTime,
+          arrivalTime,
+          allowedDepartureDays,
+          allowedArrivalDays,
+          durationRange: deferredDurationRange,
+        },
+        bikeAvailable,
+      ),
+    [results, changeCount, trainTypes, hideSoldOut, requireBikeSpots, departureTime, arrivalTime, allowedDepartureDays, allowedArrivalDays, deferredDurationRange, bikeAvailable],
   );
   const sortedResults = useMemo(() => sortJourneys(results, sort, reverse), [results, sort, reverse]);
   const visibleResultIds = useMemo(() => new Set<string>(filteredResults.map((result) => result.id)), [filteredResults]);

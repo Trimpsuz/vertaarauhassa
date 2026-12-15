@@ -8,6 +8,7 @@ export function cn(...inputs: ClassValue[]) {
 
 export interface JourneyLeg {
   id: string;
+  legKey: string;
   trainType: string;
   departureStation: string;
   arrivalStation: string;
@@ -17,7 +18,6 @@ export interface JourneyLeg {
   commercialLineIdentifier: string;
   trainTypeName?: string;
   busLineId?: string;
-  productAttributes?: { name: string; attribute?: string; availability: number }[];
   [key: string]: unknown;
 }
 
