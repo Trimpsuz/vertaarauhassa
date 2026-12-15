@@ -5,8 +5,92 @@ import { getDatesInRange, parse, type JourneyOption } from './utils';
 
 const TRPC_ENDPOINT = '/api/trpc';
 const REQUEST_TIMEOUT_MS = 30_000;
+const VR_WAF_DOMAIN = 'www.vr.fi';
+const VR_WAF_SCRIPT_URL = 'https://2fb5d65e59af.edge.sdk.awswaf.com/2fb5d65e59af/da379df32448/challenge.js';
 
 let stationRequest: Promise<Station[]> | undefined;
+let wafLoad: Promise<AwsWafIntegration | null> | undefined;
+
+interface AwsWafIntegration {
+  getToken: () => Promise<string | null>;
+}
+
+const getAwsWafIntegration = () => (typeof window === 'undefined' ? undefined : (window as Window & { AwsWafIntegration?: AwsWafIntegration }).AwsWafIntegration);
+
+const rewriteAwsWafBody = (body: BodyInit) => {
+  if (typeof body === 'string') {
+    try {
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && 'domain' in parsed) {
+        parsed.domain = VR_WAF_DOMAIN;
+        return JSON.stringify(parsed);
+      }
+    } catch {
+      return body;
+    }
+    return body;
+  }
+
+  if (body instanceof FormData) {
+    const metadata = body.get('solution_metadata');
+    if (typeof metadata === 'string') {
+      try {
+        const parsed = JSON.parse(metadata) as Record<string, unknown>;
+        parsed.domain = VR_WAF_DOMAIN;
+        body.set('solution_metadata', JSON.stringify(parsed));
+      } catch {}
+    }
+  }
+
+  return body;
+};
+
+const patchAwsWafFetch = () => {
+  const currentFetch = window.fetch;
+  if ('__vrWafPatched' in currentFetch) return;
+
+  const patchedFetch: typeof window.fetch = (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+    if (url.includes('awswaf.com') && init?.body) {
+      init = { ...init, body: rewriteAwsWafBody(init.body) };
+    }
+    return currentFetch.call(window, input, init);
+  };
+  Object.assign(patchedFetch, { __vrWafPatched: true });
+  window.fetch = patchedFetch;
+};
+
+const loadScript = () =>
+  new Promise<void>((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = VR_WAF_SCRIPT_URL;
+    script.async = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Failed to load the VR WAF challenge'));
+    document.head.appendChild(script);
+  });
+
+const loadAwsWaf = () => {
+  wafLoad ??= (async () => {
+    patchAwsWafFetch();
+    if (!getAwsWafIntegration()) await loadScript();
+    return getAwsWafIntegration() ?? null;
+  })()
+    .catch(() => null)
+    .finally(() => {
+      wafLoad = undefined;
+    });
+
+  return wafLoad;
+};
+
+const getWafHeaders = async (): Promise<Record<string, string>> => {
+  const integration = await loadAwsWaf();
+  if (!integration) return {};
+
+  const token = await integration.getToken().catch(() => null);
+  return token ? { 'x-aws-waf-token': token } : {};
+};
 
 type PassengerType = 'ADULT' | 'CHILD' | 'PENSIONER' | 'STUDENT' | 'CONSCRIPT' | 'FDFCONTRACT';
 
@@ -148,6 +232,7 @@ export const searchJourney = async (
   addPassengers(passengers, 'CONSCRIPT', conscripts);
   addPassengers(passengers, 'FDFCONTRACT', fdfContract);
 
+  const wafHeaders = await getWafHeaders();
   const requests = dates.map((date) => {
     const input = {
       locale: 'fi',
@@ -165,6 +250,7 @@ export const searchJourney = async (
         batch: 1,
         input: JSON.stringify({ 0: input }),
       },
+      headers: wafHeaders,
       timeout: REQUEST_TIMEOUT_MS,
     });
   });
@@ -197,11 +283,13 @@ export const searchJourney = async (
 
 export const createSalesSession = async (journeyOptionId: string) => {
   try {
+    const wafHeaders = await getWafHeaders();
     const response = await axios.post<TrpcResponse<CreateSalesSessionResult>>(
       `${TRPC_ENDPOINT}/sales.createNewSalesSession`,
       { 0: { journeyOptionId } },
       {
         params: { batch: 1 },
+        headers: wafHeaders,
         timeout: REQUEST_TIMEOUT_MS,
       },
     );

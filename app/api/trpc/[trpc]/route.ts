@@ -58,6 +58,9 @@ async function proxyRequest(request: NextRequest, context: RouteContext, method:
 
   if (body !== undefined) headers.set('content-type', 'application/json');
 
+  const userAgent = request.headers.get('user-agent');
+  if (userAgent) headers.set('user-agent', userAgent);
+
   const wafToken = request.headers.get('x-aws-waf-token') ?? process.env.VR_AWS_WAF_TOKEN;
   const vrUrl = request.headers.get('x-vr-url') ?? process.env.VR_WEB_URL ?? '/kertalippu-menomatkan-hakutulokset';
   const vrVersion = request.headers.get('x-vr-version') ?? process.env.VR_WEB_FRONTEND_VERSION;
